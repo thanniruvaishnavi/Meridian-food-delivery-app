@@ -1,0 +1,23 @@
+
+# Environment variables - protect API keys
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies
+node_modules/
+frontend/node_modules/
+
+# Python environment
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Build files
+dist/
+build/
+
+# IDE and system files
+.vscode/
+.DS_Store

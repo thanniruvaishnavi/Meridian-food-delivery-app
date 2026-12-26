@@ -1,0 +1,117 @@
+# Meridian — Docker Compose
+
+services:
+  # ─── PostgreSQL Database ───────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: meridian_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-meridian}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-meridian_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-meridian_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"   # use 5433 on host to avoid conflict with local postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-meridian} -d ${POSTGRES_DB:-meridian_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - meridian_net
+
+  # ─── Redis (Event Bus + Cache) ─────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: meridian_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6380:6379"   # use 6380 on host to avoid conflict with local redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - meridian_net
+
+  # ─── ChromaDB (Vector Store for RAG) ──────────────────────────────
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: meridian_chromadb
+    restart: unless-stopped
+    environment:
+      - IS_PERSISTENT=TRUE
+      - ANONYMIZED_TELEMETRY=FALSE
+    volumes:
+      - chroma_data:/chroma/chroma
+    ports:
+      - "8001:8000"   # ChromaDB listens on 8000 internally; expose as 8001 on host
+    networks:
+      - meridian_net
+
+  # ─── FastAPI Backend ───────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: meridian_backend
+    restart: unless-stopped
+    env_file:
+      - .env                    # load all vars from root .env into container env
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://meridian:meridian_secret@postgres:5432/meridian_db"
+      REDIS_URL: "redis://redis:6379"
+      CHROMA_HOST: "chromadb"
+      CHROMA_PORT: "8000"
+      SECRET_KEY: "${SECRET_KEY:-super-secret-key-change-in-prod-32chars!!}"
+      MISTRAL_API_KEY: "${MISTRAL_API_KEY:-}"
+      MISTRAL_MODEL: "${MISTRAL_MODEL:-mistral-tiny}"
+      MISTRAL_EMBED_MODEL: "${MISTRAL_EMBED_MODEL:-mistral-embed}"
+      CORS_ORIGINS: "http://localhost:3000,http://localhost:5173"
+      ENVIRONMENT: "development"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_started
+    volumes:
+      - ./backend:/app          # live code reload
+      - ./.env:/app/.env:ro     # make .env available inside the container at /app/.env
+    networks:
+      - meridian_net
+
+  # ─── React Frontend ────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: meridian_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    volumes:
+      - ./frontend:/app          # live source mount — changes take effect immediately
+      - /app/node_modules        # keep container's node_modules, don't overwrite with host
+    networks:
+      - meridian_net
+
+volumes:
+  postgres_data:
+  redis_data:
+  chroma_data:
+
+networks:
+  meridian_net:
+    driver: bridge
